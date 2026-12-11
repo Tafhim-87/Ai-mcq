@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: mcq-omr-backend
+    env: docker
+    rootDir: backend
+    dockerfilePath: Dockerfile
+    dockerContext: ./backend
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: DB_NAME
+        value: omr_system
+      - key: STORAGE_DIR
+        value: /tmp
+      - key: CORS_ORIGINS
+        value: '["https://your-app.onrender.com"]'
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "10"
+      - key: EMPTY_THRESHOLD
+        value: "0.15"
+      - key: FILLED_THRESHOLD
+        value: "0.45"
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+    healthCheckPath: /health
+    autoDeploy: true

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AI OMR System
+Comment=Launch OMR Evaluation System
+Exec=/home/tafhim/Desktop/mcqOMR/start-omr.sh
+Icon=/home/tafhim/Desktop/mcqOMR/icon.png
+Terminal=true
+Categories=Development;Education;
