@@ -15,13 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Copy entrypoint script outside the bind-mounted /app directory so it is
-# always available from the image (the ./backend:/app volume overlay hides
-# anything placed under /app at runtime).
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
-
 EXPOSE 8000
 
-# Wait for MongoDB, then start FastAPI
-CMD ["sh", "/usr/local/bin/docker-entrypoint.sh"]
+# Start FastAPI (handles MongoDB Atlas connection at runtime via app code)
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
