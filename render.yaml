@@ -4,7 +4,7 @@ services:
     env: docker
     rootDir: backend
     dockerfilePath: Dockerfile
-    dockerContext: ./backend
+    dockerContext: .
     envVars:
       - key: MONGO_URI
         sync: false
@@ -13,7 +13,7 @@ services:
       - key: STORAGE_DIR
         value: /tmp
       - key: CORS_ORIGINS
-        value: '["https://your-app.onrender.com"]'
+        value: '["https://*.onrender.com"]'
       - key: MAX_UPLOAD_SIZE_MB
         value: "10"
       - key: EMPTY_THRESHOLD
