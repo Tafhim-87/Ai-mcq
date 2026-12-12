@@ -2,13 +2,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # MongoDB Atlas (production) or local MongoDB (development)
     MONGO_URI: str = "mongodb://localhost:27017"
     DB_NAME: str = "omr_system"
 
-    # Storage - use /tmp on Render free tier (ephemeral filesystem)
+    # Storage - use /tmp on Render free tier (ephemeral filesystem) or /app/storage in Docker
     STORAGE_DIR: str = "/tmp"
 
     # CORS - allow local development frontend origins (override via CORS_ORIGINS env var)
@@ -21,12 +21,12 @@ class Settings(BaseSettings):
     EMPTY_THRESHOLD: float = 0.15
     FILLED_THRESHOLD: float = 0.45
 
-    # Cloudflare R2 / AWS S3 compatible object storage (for PDF/PNG files)
-    # Free tier: Cloudflare R2 gives 10 GB storage
-    S3_ENDPOINT_URL: str = ""
-    S3_ACCESS_KEY_ID: str = ""
-    S3_SECRET_ACCESS_KEY: str = ""
-    S3_BUCKET_NAME: str = ""
+    # Cloudinary storage (for PDF/PNG/JPG files; leave empty to use local STORAGE_DIR)
+    CLOUDINARY_URL: str = ""
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+    CLOUDINARY_FOLDER: str = "omr-uploads"
 
 
 settings = Settings()

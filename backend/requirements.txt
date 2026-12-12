@@ -10,5 +10,5 @@ Pillow>=10.2.0
 PyMuPDF>=1.23.0
 scikit-learn>=1.4.0
 python-multipart>=0.0.9
-boto3>=1.34.0
+cloudinary>=1.41.0
 pytest>=8.0.0

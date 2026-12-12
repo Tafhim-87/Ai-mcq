@@ -1,6 +1,6 @@
 # Render.com Deployment Guide for MCQ OMR System
 
-This guide walks you through deploying the MCQ OMR FastAPI backend on **Render.com** (free tier) with **MongoDB Atlas** (free M0 cluster) and **Cloudflare R2** (free 10GB storage) for PDF/PNG file handling.
+This guide walks you through deploying the MCQ OMR FastAPI backend on **Render.com** (free tier) with **MongoDB Atlas** (free M0 cluster) and **Cloudinary** (free 25GB storage/bandwidth) for PDF/PNG/JPG file handling.
 
 ## Architecture (All Free)
 
@@ -8,7 +8,7 @@ This guide walks you through deploying the MCQ OMR FastAPI backend on **Render.c
 |-----------|---------|-----------|
 | Backend API | Render.com | Free web service (512MB RAM, spins down after 15 min inactivity) |
 | Database | MongoDB Atlas | M0 Shared Cluster (512MB storage) |
-| File Storage | Cloudflare R2 | 10 GB free |
+| File Storage | Cloudinary | Free tier (25 credits/month) |
 | Frontend | Served by FastAPI (EJS template) | Included in backend |
 
 ---
@@ -53,15 +53,19 @@ RENDER_DEPLOY.md       <-- this file
 
 ---
 
-## Step 3: Set Up Cloudflare R2 (Free - 10GB)
+## Step 3: Set Up Cloudinary (Free Tier - PDF & Images)
 
-1. Go to [dash.cloudflare.com](https://dash.cloudflare.com).
-2. Create an **R2 Bucket** named `omr-uploads`.
-3. Go to **R2** → **Manage R2 API Tokens** → **Create API token**.
-4. Copy the **Access Key ID** and **Secret Access Key**.
-5. Get your endpoint URL: `https://<account-id>.r2.cloudflarestorage.com`
+1. Go to [console.cloudinary.com](https://console.cloudinary.com) and create a free account.
+2. From the **Dashboard**, copy:
+   - **Cloud Name** (`CLOUDINARY_CLOUD_NAME`)
+   - **API Key** (`CLOUDINARY_API_KEY`)
+   - **API Secret** (`CLOUDINARY_API_SECRET`)
+3. **Required for PDF files on Free accounts:**
+   - Go to **Settings** (gear icon) → **Security**.
+   - Check **"Allow delivery of PDF and ZIP files"** and click **Save**.
+   *(Without this setting, Cloudinary blocks downloading uploaded PDFs for OMR processing.)*
 
-> If you don't want to use R2, you can skip S3 config. Files will be stored in `/tmp` (ephemeral — lost on restart).
+> If you don't want to use Cloudinary, skip the `CLOUDINARY_*` variables. Files will be stored in `/tmp` (ephemeral — lost on restart).
 
 ---
 
@@ -85,10 +89,10 @@ RENDER_DEPLOY.md       <-- this file
 | `STORAGE_DIR` | `/tmp` |
 | `CORS_ORIGINS` | `["https://mcq-omr-backend.onrender.com"]` |
 | `MAX_UPLOAD_SIZE_MB` | `10` |
-| `S3_ENDPOINT_URL` | `https://<account-id>.r2.cloudflarestorage.com` |
-| `S3_ACCESS_KEY_ID` | Your R2 access key |
-| `S3_SECRET_ACCESS_KEY` | Your R2 secret key |
-| `S3_BUCKET_NAME` | `omr-uploads` |
+| `CLOUDINARY_CLOUD_NAME` | Your Cloudinary Cloud Name |
+| `CLOUDINARY_API_KEY` | Your Cloudinary API Key |
+| `CLOUDINARY_API_SECRET` | Your Cloudinary API Secret |
+| `CLOUDINARY_FOLDER` | `omr-uploads` |
 
 7. Click **Create Web Service**.
 

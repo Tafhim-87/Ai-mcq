@@ -1,14 +1,20 @@
+import io
 import os
 import asyncio
+import shutil
 import uuid
 import json
 import logging
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+from urllib.parse import unquote, urlparse
 import cv2
 import numpy as np
-import boto3
-from botocore.config import Config
+import cloudinary
+import cloudinary.uploader
+import cloudinary.utils
 from fastapi import APIRouter, UploadFile, File, BackgroundTasks, HTTPException, Depends, Query
 
 try:
@@ -26,27 +32,71 @@ router = APIRouter()
 
 TEMPLATE_NAME = "x_school_30q_template.json"
 
-# S3 / Cloudflare R2 client (lazy init)
-s3_client = None
-_s3_initialized = False
+# Cloudinary client (lazy init)
+_cloudinary_configured: Optional[bool] = None
 
 
-def _get_s3_client():
-    global s3_client, _s3_initialized
-    if not _s3_initialized:
-        _s3_initialized = True
-        if settings.S3_BUCKET_NAME and settings.S3_ACCESS_KEY_ID and settings.S3_SECRET_ACCESS_KEY:
-            s3_client = boto3.client(
-                "s3",
-                endpoint_url=settings.S3_ENDPOINT_URL or None,
-                aws_access_key_id=settings.S3_ACCESS_KEY_ID,
-                aws_secret_access_key=settings.S3_SECRET_ACCESS_KEY,
-                config=Config(retries={"max_attempts": 3}),
+def _is_placeholder(val: str) -> bool:
+    v = val.strip()
+    return not v or (v.startswith("<") and v.endswith(">"))
+
+
+def _configure_cloudinary() -> bool:
+    """Configure Cloudinary SDK from CLOUDINARY_* settings. Returns True if enabled."""
+    global _cloudinary_configured
+    if _cloudinary_configured is not None:
+        return _cloudinary_configured
+
+    cloud_name = settings.CLOUDINARY_CLOUD_NAME.strip()
+    api_key = settings.CLOUDINARY_API_KEY.strip()
+    api_secret = settings.CLOUDINARY_API_SECRET.strip()
+
+    if not (_is_placeholder(cloud_name) or _is_placeholder(api_key) or _is_placeholder(api_secret)):
+        cloudinary.config(cloud_name=cloud_name, api_key=api_key, api_secret=api_secret, secure=True)
+        _cloudinary_configured = True
+        logger.info("Cloudinary configured for cloud: %s", cloud_name)
+        return True
+
+    raw_url = settings.CLOUDINARY_URL.strip()
+    if raw_url.startswith("cloudinary://") and not _is_placeholder(raw_url):
+        parsed = urlparse(raw_url)
+        if parsed.username and parsed.password and parsed.hostname:
+            cloudinary.config(
+                cloud_name=parsed.hostname,
+                api_key=unquote(parsed.username),
+                api_secret=unquote(parsed.password),
+                secure=True,
             )
-            logger.info("S3/R2 client initialized for bucket: %s", settings.S3_BUCKET_NAME)
-        else:
-            logger.warning("S3/R2 not configured. File uploads will use local /tmp storage only.")
-    return s3_client
+            _cloudinary_configured = True
+            logger.info("Cloudinary configured via CLOUDINARY_URL for cloud: %s", parsed.hostname)
+            return True
+
+    _cloudinary_configured = False
+    logger.warning("Cloudinary not configured. File uploads will use local STORAGE_DIR (%s).", settings.STORAGE_DIR)
+    return False
+
+
+def _upload_to_cloudinary(contents: bytes, safe_filename: str) -> Tuple[str, str]:
+    """Upload PDF (resource_type='raw') or image (resource_type='image') to Cloudinary."""
+    ext = os.path.splitext(safe_filename)[1].lower()
+    is_pdf = ext == ".pdf"
+    resource_type = "raw" if is_pdf else "image"
+    public_id = safe_filename if is_pdf else os.path.splitext(safe_filename)[0]
+    folder = settings.CLOUDINARY_FOLDER.strip() or None
+
+    result = cloudinary.uploader.upload(
+        io.BytesIO(contents),
+        resource_type=resource_type,
+        public_id=public_id,
+        folder=folder,
+        overwrite=True,
+        use_filename=False,
+        unique_filename=False,
+    )
+    secure_url = result.get("secure_url")
+    if not secure_url:
+        raise RuntimeError("Cloudinary upload did not return a secure_url")
+    return secure_url, result.get("public_id", public_id)
 
 
 def _find_template_path() -> Path:
@@ -333,21 +383,62 @@ async def find_exam_for_sheet(db, info: Dict[str, Any], fallback_exam_id: Option
     return None
 
 
-async def _download_from_storage(object_key: str, local_path: str) -> None:
-    """Download a file from S3/R2 to a local temp path."""
-    client = _get_s3_client()
-    if client:
-        client.download_file(settings.S3_BUCKET_NAME, object_key, local_path)
-    else:
-        # Fallback: object_key may be an explicit path or a filename under STORAGE_DIR
-        candidate = object_key if os.path.exists(object_key) else os.path.join(settings.STORAGE_DIR, object_key)
-        if not os.path.exists(candidate):
-            raise FileNotFoundError(f"File not found: {candidate}")
-        import shutil
-        shutil.copy(candidate, local_path)
+def _download_from_storage(
+    object_key: str,
+    local_path: str,
+    file_url: Optional[str] = None,
+) -> None:
+    """Download a file from Cloudinary URL (or copy from local STORAGE_DIR) to a temp path."""
+    if os.path.exists(local_path):
+        return
+
+    if file_url and file_url.startswith(("http://", "https://")):
+        try:
+            with urllib.request.urlopen(file_url, timeout=60) as resp, open(local_path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403) and _configure_cloudinary():
+                ext = os.path.splitext(local_path)[1].lstrip(".").lower()
+                res_type = "raw" if ext == "pdf" else "image"
+                signed_url = cloudinary.utils.private_download_url(
+                    object_key,
+                    "" if res_type == "raw" else ext,
+                    resource_type=res_type,
+                )
+                try:
+                    with urllib.request.urlopen(signed_url, timeout=60) as resp, open(local_path, "wb") as out:
+                        shutil.copyfileobj(resp, out)
+                    return
+                except urllib.error.HTTPError as signed_exc:
+                    raise RuntimeError(
+                        f"Cloudinary denied file download (HTTP {signed_exc.code}). "
+                        "If uploading PDFs on a Free Cloudinary plan, enable "
+                        "'Allow delivery of PDF and ZIP files' under Settings -> Security."
+                    ) from signed_exc
+            if exc.code in (401, 403):
+                raise RuntimeError(
+                    f"Cloudinary denied file download (HTTP {exc.code}). "
+                    "If uploading PDFs on a Free Cloudinary plan, enable "
+                    "'Allow delivery of PDF and ZIP files' under Settings -> Security."
+                ) from exc
+            raise
+
+    # Fallback: object_key may be an explicit path or a filename under STORAGE_DIR
+    candidate = object_key if os.path.exists(object_key) else os.path.join(settings.STORAGE_DIR, object_key)
+    if not os.path.exists(candidate):
+        raise FileNotFoundError(f"File not found: {candidate}")
+    shutil.copy(candidate, local_path)
 
 
-async def run_omr_job(job_id: str, object_key: str, exam_id: Optional[str], db):
+async def run_omr_job(
+    job_id: str,
+    object_key: str,
+    exam_id: Optional[str],
+    db,
+    file_url: Optional[str] = None,
+    cloudinary_public_id: Optional[str] = None,
+):
     """Processes single-sheet images or multi-page PDFs from cloud storage / temp."""
     local_path = f"/tmp/{job_id}_{os.path.basename(object_key)}"
     try:
@@ -363,8 +454,13 @@ async def run_omr_job(job_id: str, object_key: str, exam_id: Optional[str], db):
             exam = await find_exam_for_sheet(db, read["info"], exam_id, exam_cache)
             return build_sheet_result(read, exam)
 
-        # Download file from cloud storage to /tmp (ephemeral on Render)
-        await asyncio.to_thread(_download_from_storage, object_key, local_path)
+        # Use staged /tmp copy if present, otherwise download from Cloudinary / STORAGE_DIR
+        await asyncio.to_thread(
+            _download_from_storage,
+            cloudinary_public_id or object_key,
+            local_path,
+            file_url,
+        )
 
         ext = os.path.splitext(local_path)[1].lower()
         sheets_results = []
@@ -457,6 +553,7 @@ async def upload_omr(
     max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
     job_id = str(uuid.uuid4())
     safe_filename = f"{job_id}_{os.path.basename(filename)}"
+    staged_local_path = f"/tmp/{job_id}_{os.path.basename(safe_filename)}"
 
     try:
         # Read file into memory (Render free tier: small uploads only)
@@ -469,51 +566,54 @@ async def upload_omr(
                 detail=f"Upload exceeds the {settings.MAX_UPLOAD_SIZE_MB} MB limit",
             )
 
-        # Upload to cloud storage (S3 / Cloudflare R2)
-        client = _get_s3_client()
-        if client:
+        # Upload to Cloudinary when configured, otherwise fall back to STORAGE_DIR
+        file_url: Optional[str] = None
+        object_key = safe_filename
+        if _configure_cloudinary():
             try:
-                client.put_object(
-                    Bucket=settings.S3_BUCKET_NAME,
-                    Key=safe_filename,
-                    Body=contents,
-                    ContentType=file.content_type or "application/octet-stream",
-                )
+                file_url, object_key = await asyncio.to_thread(_upload_to_cloudinary, contents, safe_filename)
             except Exception as exc:
-                logger.exception("Object storage upload failed for %s", safe_filename)
+                logger.exception("Cloudinary upload failed for %s", safe_filename)
                 raise HTTPException(
                     status_code=502,
-                    detail=f"Object storage upload failed ({type(exc).__name__}). Verify S3/R2 settings or clear S3_* env vars for local storage.",
+                    detail=f"Cloudinary upload failed ({type(exc).__name__}): {exc}",
                 ) from exc
-            storage_location = f"s3://{settings.S3_BUCKET_NAME}/{safe_filename}"
+            storage_location = file_url
         else:
-            # Fallback: save to /tmp (ephemeral, will be lost on redeploy/restart)
             os.makedirs(settings.STORAGE_DIR, exist_ok=True)
             save_path = os.path.join(settings.STORAGE_DIR, safe_filename)
             with open(save_path, "wb") as f:
                 f.write(contents)
             storage_location = save_path
-            logger.warning("Using local /tmp storage - files will be lost on restart")
+            logger.warning("Using local %s storage (Cloudinary not configured)", settings.STORAGE_DIR)
+
+        # Stage a temp copy so background OMR processing runs immediately without re-downloading
+        with open(staged_local_path, "wb") as f:
+            f.write(contents)
 
         job_doc = {
             "job_id": job_id,
             "filename": os.path.basename(filename),
             "status": "queued",
             "file_path": storage_location,
-            "object_key": safe_filename,
+            "object_key": object_key,
             "exam_id": exam_id,
             "result_id": None,
         }
         await db.omr_jobs.insert_one(job_doc)
 
     except HTTPException:
+        if os.path.exists(staged_local_path):
+            os.remove(staged_local_path)
         raise
     except Exception:
+        if os.path.exists(staged_local_path):
+            os.remove(staged_local_path)
         raise
     finally:
         await file.close()
 
-    background_tasks.add_task(run_omr_job, job_id, safe_filename, exam_id, db)
+    background_tasks.add_task(run_omr_job, job_id, safe_filename, exam_id, db, file_url, object_key)
     return {
         "job_id": job_id,
         "status": "queued",
