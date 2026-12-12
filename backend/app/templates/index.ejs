@@ -170,7 +170,7 @@
         <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a file">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
           <b>ফাইল এখানে ছাড়ুন বা ক্লিক করুন</b>
-          <small>সর্বোচ্চ <span id="maxmb">50</span> MB</small>
+          <small>সর্বোচ্চ <span id="maxmb">10</span> MB</small>
           <input type="file" id="omr-file" accept=".pdf,.png,.jpg,.jpeg" hidden>
         </div>
         <div class="file" id="file-row" hidden>
@@ -255,24 +255,35 @@
 <script>
 (() => {
   "use strict";
-  const API = (location.origin && location.origin !== "null" && location.protocol.startsWith("http")) ? location.origin : "http://localhost:8000";
-  const MAX_MB = 50, JOBS_KEY = "omr.jobs.v2";
+  const HAS_HTTP_ORIGIN = Boolean(location.origin && location.origin !== "null" && location.protocol.startsWith("http"));
+  const API = HAS_HTTP_ORIGIN ? "" : "http://localhost:8000";
+  let MAX_MB = 10;
+  const JOBS_KEY = "omr.jobs.v2";
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const BN = { A: "ক", B: "খ", C: "গ", D: "ঘ" };
   const dash = (v) => (v === null || v === undefined || v === "" ? "—" : esc(v));
-  $("api-url").textContent = API; $("maxmb").textContent = MAX_MB;
+  $("api-url").textContent = HAS_HTTP_ORIGIN ? location.origin : API; $("maxmb").textContent = MAX_MB;
 
   /* ---------- helpers ---------- */
   function toast(t){ const el=$("toast"); el.textContent=t; el.classList.add("show"); clearTimeout(toast.t); toast.t=setTimeout(()=>el.classList.remove("show"),2400); }
   function msg(id, kind, text){ const el=$(id); el.className="msg"+(kind?" "+kind:""); el.textContent=text||""; }
   async function api(path, opts={}){
-    const res = await fetch(API+path, opts); let data=null;
-    try{ data = await res.json(); }catch{ data=null; }
+    let res;
+    try{
+      res = await fetch(API+path, opts);
+    }catch(err){
+      throw new Error("ব্যাকএন্ডের সাথে সংযোগ ব্যর্থ হয়েছে ("+((err&&err.message)||"Network error")+")");
+    }
+    const raw = await res.text();
+    let data=null;
+    try{ data = raw ? JSON.parse(raw) : null; }catch{ data=null; }
     if(!res.ok){
       const d = data && data.detail;
-      const text = typeof d==="string" ? d : Array.isArray(d) ? d.map(x=>(x.loc||[]).slice(1).join(".")+": "+x.msg).join("; ") : (data&&data.message)||res.statusText||"Request failed";
-      throw Object.assign(new Error(text),{status:res.status});
+      const text = typeof d==="string" ? d
+        : Array.isArray(d) ? d.map(x=>(x.loc||[]).slice(1).join(".")+": "+x.msg).join("; ")
+        : (data&&data.message) || raw.trim() || res.statusText || "Request failed";
+      throw Object.assign(new Error(text+" (HTTP "+res.status+")"),{status:res.status});
     }
     return data;
   }
@@ -297,7 +308,26 @@
   });
 
   /* ---------- health dot ---------- */
-  fetch(API+"/api/exams",{method:"GET"}).then(r=>$("dot").className="dot "+(r.ok||r.status<500?"up":"down")).catch(()=>$("dot").className="dot down");
+  (async () => {
+    try{
+      const health = await api("/health", {method:"GET"});
+      if(health && Number(health.max_upload_size_mb) > 0){
+        MAX_MB = Number(health.max_upload_size_mb);
+        $("maxmb").textContent = MAX_MB;
+      }
+    }catch(e){
+      $("dot").className="dot down";
+      msg("msg-upload","err","ব্যাকএন্ড সার্ভারে সংযোগ করা যাচ্ছে না: "+e.message);
+      return;
+    }
+    try{
+      await api("/api/exams", {method:"GET"});
+      $("dot").className="dot up";
+    }catch(e){
+      $("dot").className="dot down";
+      msg("msg-upload","err","ব্যাকএন্ড চালু আছে, কিন্তু ডাটাবেস/API কাজ করছে না: "+e.message);
+    }
+  })();
 
   /* ---------- upload ---------- */
   let file = null;
@@ -330,8 +360,14 @@
     const done=()=>{ bar.hidden=true; btn.disabled=!file; };
     xhr.onerror=()=>{ done(); msg("msg-upload","err","আপলোড ব্যর্থ। সার্ভার চালু আছে কিনা দেখুন।"); };
     xhr.onload=()=>{
-      done(); let d=null; try{ d=JSON.parse(xhr.responseText); }catch{}
-      if(xhr.status<200||xhr.status>=300){ const x=d&&d.detail; return msg("msg-upload","err", typeof x==="string"?x:Array.isArray(x)?x.map(i=>i.msg).join("; "):"আপলোড ব্যর্থ ("+xhr.status+")"); }
+      done(); let d=null; try{ d=xhr.responseText ? JSON.parse(xhr.responseText) : null; }catch{}
+      if(xhr.status<200||xhr.status>=300){
+        const x=d&&d.detail;
+        const errText = typeof x==="string" ? x
+          : Array.isArray(x) ? x.map(i=>i.msg).join("; ")
+          : (d&&d.message) || (xhr.responseText||"").trim() || ("HTTP "+xhr.status);
+        return msg("msg-upload","err", "আপলোড ব্যর্থ ("+xhr.status+"): "+errText);
+      }
       msg("msg-upload","ok","জব তৈরি হয়েছে। প্রসেস হচ্ছে…");
       addJob({id:d.job_id, name:d.filename||file.name, status:d.status||"queued", at:Date.now()});
       setFile(null); poll(d.job_id, true);

@@ -339,11 +339,12 @@ async def _download_from_storage(object_key: str, local_path: str) -> None:
     if client:
         client.download_file(settings.S3_BUCKET_NAME, object_key, local_path)
     else:
-        # Fallback: object_key is already a local path
-        if not os.path.exists(object_key):
-            raise FileNotFoundError(f"File not found: {object_key}")
+        # Fallback: object_key may be an explicit path or a filename under STORAGE_DIR
+        candidate = object_key if os.path.exists(object_key) else os.path.join(settings.STORAGE_DIR, object_key)
+        if not os.path.exists(candidate):
+            raise FileNotFoundError(f"File not found: {candidate}")
         import shutil
-        shutil.copy(object_key, local_path)
+        shutil.copy(candidate, local_path)
 
 
 async def run_omr_job(job_id: str, object_key: str, exam_id: Optional[str], db):
@@ -471,12 +472,19 @@ async def upload_omr(
         # Upload to cloud storage (S3 / Cloudflare R2)
         client = _get_s3_client()
         if client:
-            client.put_object(
-                Bucket=settings.S3_BUCKET_NAME,
-                Key=safe_filename,
-                Body=contents,
-                ContentType=file.content_type or "application/octet-stream",
-            )
+            try:
+                client.put_object(
+                    Bucket=settings.S3_BUCKET_NAME,
+                    Key=safe_filename,
+                    Body=contents,
+                    ContentType=file.content_type or "application/octet-stream",
+                )
+            except Exception as exc:
+                logger.exception("Object storage upload failed for %s", safe_filename)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Object storage upload failed ({type(exc).__name__}). Verify S3/R2 settings or clear S3_* env vars for local storage.",
+                ) from exc
             storage_location = f"s3://{settings.S3_BUCKET_NAME}/{safe_filename}"
         else:
             # Fallback: save to /tmp (ephemeral, will be lost on redeploy/restart)

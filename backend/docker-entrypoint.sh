@@ -8,7 +8,7 @@ MONGO_URI="${MONGO_URI:-mongodb://mongodb:27017}"
 case "$MONGO_URI" in
   *mongodb+srv://*|*mongodb.net*)
     echo "[backend] MongoDB Atlas detected - skipping local wait, starting uvicorn..."
-    exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-10000}"
     ;;
   *)
     echo "[backend] Waiting for local MongoDB at ${MONGO_URI} ..."
@@ -28,6 +28,6 @@ except Exception:
       sleep 2
     done
     echo "[backend] MongoDB is ready. Starting uvicorn..."
-    exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-10000}"
     ;;
 esac

@@ -11,8 +11,8 @@ class Settings(BaseSettings):
     # Storage - use /tmp on Render free tier (ephemeral filesystem)
     STORAGE_DIR: str = "/tmp"
 
-    # CORS - allow your Render frontend domain
-    CORS_ORIGINS: list[str] = ["http://localhost:8000", "https://*.onrender.com"]
+    # CORS - allow local development frontend origins (override via CORS_ORIGINS env var)
+    CORS_ORIGINS: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
 
     # Upload limits (keep low for Render free tier 512MB RAM)
     MAX_UPLOAD_SIZE_MB: int = 10
