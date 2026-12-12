@@ -20,9 +20,14 @@ app = FastAPI(
     description="Backend API for 100-Question OMR scanning, alignment, recognition, scoring, and review."
 )
 
+_cors_origins = [o for o in settings.CORS_ORIGINS if "*" not in o]
+_render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+if _render_url and _render_url not in _cors_origins:
+    _cors_origins.append(_render_url)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "Accept"],
